@@ -1,0 +1,79 @@
+resources:
+  jobs:
+    blob_to_gold:
+      name: ${var.project}-blob-to-gold
+
+      # COST ATTRIBUTION -- see also the pipeline, which carries the same tags.
+      #
+      # These tags land in system.billing.usage.custom_tags, so spend can be
+      # sliced by project, layer and environment without guessing from names.
+      #
+      # IMPORTANT on serverless: job/pipeline `tags` reliably attribute CLASSIC
+      # compute. For SERVERLESS compute, attribution comes from a serverless
+      # budget policy instead -- create one in the account console, then set
+      # `budget_policy_id` below. Without it, serverless usage still appears in
+      # system.billing.usage but carries no custom tags of its own.
+      #   docs: /admin/usage/budget-policies
+      tags:
+        project: ${var.project}
+        pipeline: blob-to-gold
+        layer: orchestration
+        environment: ${bundle.target}
+        managed_by: databricks-asset-bundle
+
+      # Uncomment and set to a serverless budget policy to tag serverless DBUs:
+      # budget_policy_id: <policy-id>
+
+      # FILE ARRIVAL TRIGGER: Databricks watches the landing volume and a new
+      # file fires the job. No polling DAG, no cron, and no "which files are
+      # new" bookkeeping -- Auto Loader tracks that in its checkpoint.
+      #
+      # Alternative: drop this trigger and call the job from your existing
+      # orchestrator instead (Airflow's DatabricksRunNowOperator, ADF, etc.).
+      trigger:
+        file_arrival:
+          url: /Volumes/${var.catalog}/${var.landing_schema}/landing/
+          # Both must be > 60s -- the API rejects lower values.
+          min_time_between_triggers_seconds: 90
+          wait_after_last_change_seconds: 90
+
+      tasks:
+        # 1. SDP: Auto Loader ingest + expectations -> bronze
+        - task_key: bronze_ingest
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.bronze_ingest.id}
+
+        # 2. dbt: silver + gold transformations, then tests.
+        #    Note the two-layer execution -- the dbt CLI runs on serverless
+        #    job compute, the SQL it generates runs on the SQL warehouse.
+        - task_key: dbt_transform
+          depends_on:
+            - task_key: bronze_ingest
+          dbt_task:
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: silver
+            commands:
+              # Databricks generates profiles.yml with a single target named
+              # `databricks_cluster`. Do NOT pass --target prod/dev -- the
+              # generated profile has no such target and dbt exits 2.
+              - "dbt deps"
+              - "dbt build"
+          environment_key: dbt_env
+
+      environments:
+        - environment_key: dbt_env
+          spec:
+            client: "3"
+            dependencies:
+              - dbt-databricks>=1.8.0
+
+      # Serialise overlapping triggers rather than running them concurrently.
+      queue:
+        enabled: true
+
+      # Surface failures. Replace with a real address or remove.
+      # email_notifications:
+      #   on_failure:
+      #     - data-eng-alerts@example.com

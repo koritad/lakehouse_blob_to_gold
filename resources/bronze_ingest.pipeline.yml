@@ -1,0 +1,34 @@
+resources:
+  pipelines:
+    bronze_ingest:
+      name: ${var.project}-bronze-ingest
+      catalog: ${var.catalog}
+      schema: bronze
+      serverless: true
+      channel: CURRENT
+
+      # COST ATTRIBUTION -- same tag set as the job, so a single filter on
+      # custom_tags.project returns the whole pipeline's spend.
+      # On serverless, tags do not attribute DBUs by themselves; set
+      # budget_policy_id to a serverless budget policy for that.
+      tags:
+        project: ${var.project}
+        pipeline: blob-to-gold
+        layer: bronze
+        environment: ${bundle.target}
+        managed_by: databricks-asset-bundle
+
+      # budget_policy_id: <policy-id>
+
+      # Auto Loader + expectations live here.
+      libraries:
+        - file:
+            path: ../src/bronze_prices.sql
+
+      configuration:
+        catalog: ${var.catalog}
+        landing_schema: ${var.landing_schema}
+
+      # Triggered, not continuous: Auto Loader picks up whatever is new each
+      # run. The Jobs file-arrival trigger decides when that happens.
+      continuous: false

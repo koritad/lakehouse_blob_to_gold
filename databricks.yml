@@ -1,0 +1,70 @@
+bundle:
+  name: blob-to-gold
+
+variables:
+  # ---------------------------------------------------------------------------
+  # `project` is the one knob that drives naming. Pass it once and the catalog,
+  # the pipeline name and the job name all follow:
+  #
+  #   databricks bundle deploy -t dev --var="project=acme" ...
+  #     -> catalog  acme_lakehouse
+  #     -> pipeline acme-bronze-ingest
+  #     -> job      acme-blob-to-gold
+  #
+  # Override `catalog` directly if you need a name that does not follow the
+  # <project>_lakehouse convention (e.g. an existing shared catalog).
+  # ---------------------------------------------------------------------------
+  project:
+    description: >-
+      Short project or customer slug used to prefix the catalog and resource
+      names. Lowercase, no spaces (used in both a catalog name and a job name).
+    default: demo
+
+  catalog:
+    description: >-
+      Unity Catalog catalog holding the landing, bronze, silver and gold
+      schemas. Defaults to <project>_lakehouse.
+    default: ${var.project}_lakehouse
+
+  landing_schema:
+    description: Schema holding the landing volume (stands in for the object-storage landing zone)
+    default: landing
+
+  warehouse_id:
+    description: >-
+      Serverless or Pro SQL warehouse that executes the dbt-generated SQL.
+      List candidates with: databricks warehouses list
+      There is deliberately no default -- the dbt task cannot run without it.
+    default: ""
+
+include:
+  - resources/*.yml
+
+targets:
+  # Development (default). Resources are prefixed with your username and the
+  # pipeline runs in development mode, so each engineer deploys in isolation.
+  #
+  # The workspace host comes from your CLI profile, so nothing is hardcoded.
+  #   databricks bundle deploy -t dev --profile <profile> \
+  #     --var="project=<slug>" --var="warehouse_id=<id>"
+  dev:
+    mode: development
+    default: true
+
+  # Production. Shared resource names with no username prefix. Deploy from CI
+  # with a service principal rather than a user identity.
+  #
+  # `mode: production` requires an explicit root_path so only one copy is ever
+  # deployed. Uncomment run_as and point it at the CI principal.
+  prod:
+    mode: production
+    workspace:
+      # Deliberately NOT /Workspace/Shared -- that is writable by every
+      # workspace user. Use the deploying principal's own folder.
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    # run_as:
+    #   service_principal_name: <application-id>
+    resources:
+      pipelines:
+        bronze_ingest:
+          development: false

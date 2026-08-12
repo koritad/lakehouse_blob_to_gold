@@ -1,0 +1,1020 @@
+{
+  "datasets": [
+    {
+      "name": "ds_kpi",
+      "displayName": "KPI summary",
+      "queryLines": [
+        "SELECT ",
+        "  SUM(list_cost)                              AS total_cost, ",
+        "  SUM(untagged_cost)                          AS untagged_cost, ",
+        "  SUM(tagged_cost) / NULLIF(SUM(list_cost),0) AS tag_coverage, ",
+        "  SUM(dbus)                                   AS total_dbus ",
+        "FROM ( ",
+        "  SELECT ",
+        "    u.usage_quantity AS dbus, ",
+        "    u.usage_quantity * lp.pricing.effective_list.default AS list_cost, ",
+        "    CASE WHEN u.custom_tags.project IS NULL THEN u.usage_quantity * lp.pricing.effective_list.default ELSE 0 END AS untagged_cost, ",
+        "    CASE WHEN u.custom_tags.project IS NULL THEN 0 ELSE u.usage_quantity * lp.pricing.effective_list.default END AS tagged_cost ",
+        "  FROM system.billing.usage u ",
+        "  LEFT JOIN system.billing.list_prices lp ",
+        "    ON u.sku_name = lp.sku_name ",
+        "    AND u.usage_end_time >= lp.price_start_time ",
+        "    AND (lp.price_end_time IS NULL OR u.usage_end_time < lp.price_end_time) ",
+        "  WHERE u.usage_date BETWEEN :date_range.min AND :date_range.max ",
+        ") "
+      ],
+      "parameters": [
+        {
+          "keyword": "date_range",
+          "displayName": "Date range",
+          "dataType": "DATE",
+          "complexType": "RANGE",
+          "defaultSelection": {
+            "range": {
+              "dataType": "DATE",
+              "min": {
+                "value": "now-30d/d"
+              },
+              "max": {
+                "value": "now/d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ds_trend",
+      "displayName": "Daily cost by tag state",
+      "queryLines": [
+        "SELECT ",
+        "  u.usage_date AS activity_date, ",
+        "  CASE WHEN u.custom_tags.project IS NULL THEN 'Untagged' ELSE 'Tagged' END AS tag_state, ",
+        "  SUM(u.usage_quantity * lp.pricing.effective_list.default) AS list_cost ",
+        "FROM system.billing.usage u ",
+        "LEFT JOIN system.billing.list_prices lp ",
+        "  ON u.sku_name = lp.sku_name ",
+        "  AND u.usage_end_time >= lp.price_start_time ",
+        "  AND (lp.price_end_time IS NULL OR u.usage_end_time < lp.price_end_time) ",
+        "WHERE u.usage_date BETWEEN :date_range.min AND :date_range.max ",
+        "GROUP BY u.usage_date, CASE WHEN u.custom_tags.project IS NULL THEN 'Untagged' ELSE 'Tagged' END "
+      ],
+      "parameters": [
+        {
+          "keyword": "date_range",
+          "displayName": "Date range",
+          "dataType": "DATE",
+          "complexType": "RANGE",
+          "defaultSelection": {
+            "range": {
+              "dataType": "DATE",
+              "min": {
+                "value": "now-30d/d"
+              },
+              "max": {
+                "value": "now/d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ds_product",
+      "displayName": "Cost by product & SKU",
+      "queryLines": [
+        "SELECT ",
+        "  u.billing_origin_product AS product, ",
+        "  u.sku_name AS sku_name, ",
+        "  SUM(u.usage_quantity) AS dbus, ",
+        "  SUM(u.usage_quantity * lp.pricing.effective_list.default) AS list_cost ",
+        "FROM system.billing.usage u ",
+        "LEFT JOIN system.billing.list_prices lp ",
+        "  ON u.sku_name = lp.sku_name ",
+        "  AND u.usage_end_time >= lp.price_start_time ",
+        "  AND (lp.price_end_time IS NULL OR u.usage_end_time < lp.price_end_time) ",
+        "WHERE u.usage_date BETWEEN :date_range.min AND :date_range.max ",
+        "GROUP BY u.billing_origin_product, u.sku_name "
+      ],
+      "parameters": [
+        {
+          "keyword": "date_range",
+          "displayName": "Date range",
+          "dataType": "DATE",
+          "complexType": "RANGE",
+          "defaultSelection": {
+            "range": {
+              "dataType": "DATE",
+              "min": {
+                "value": "now-30d/d"
+              },
+              "max": {
+                "value": "now/d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ds_query",
+      "displayName": "Heavy queriers",
+      "queryLines": [
+        "SELECT ",
+        "  executed_by, ",
+        "  COUNT(*) AS query_count, ",
+        "  SUM(total_duration_ms) / 60000.0 AS total_minutes, ",
+        "  SUM(read_bytes) / POW(1024,3) AS gb_read, ",
+        "  SUM(CASE WHEN from_result_cache THEN 1 ELSE 0 END) AS served_from_cache ",
+        "FROM system.query.history ",
+        "WHERE DATE(start_time) BETWEEN :date_range.min AND :date_range.max ",
+        "GROUP BY executed_by "
+      ],
+      "parameters": [
+        {
+          "keyword": "date_range",
+          "displayName": "Date range",
+          "dataType": "DATE",
+          "complexType": "RANGE",
+          "defaultSelection": {
+            "range": {
+              "dataType": "DATE",
+              "min": {
+                "value": "now-30d/d"
+              },
+              "max": {
+                "value": "now/d"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ds_jobs",
+      "displayName": "Job reliability",
+      "queryLines": [
+        "SELECT ",
+        "  j.name AS job_name, ",
+        "  COUNT(*) AS runs, ",
+        "  SUM(CASE WHEN r.result_state <> 'SUCCEEDED' THEN 1 ELSE 0 END) AS failed, ",
+        "  AVG(TIMESTAMPDIFF(SECOND, r.period_start_time, r.period_end_time)) AS avg_seconds ",
+        "FROM system.lakeflow.job_run_timeline r ",
+        "JOIN system.lakeflow.jobs j ",
+        "  ON r.job_id = j.job_id AND r.workspace_id = j.workspace_id ",
+        "WHERE DATE(r.period_start_time) BETWEEN :date_range.min AND :date_range.max ",
+        "  AND r.result_state IS NOT NULL ",
+        "GROUP BY j.name "
+      ],
+      "parameters": [
+        {
+          "keyword": "date_range",
+          "displayName": "Date range",
+          "dataType": "DATE",
+          "complexType": "RANGE",
+          "defaultSelection": {
+            "range": {
+              "dataType": "DATE",
+              "min": {
+                "value": "now-30d/d"
+              },
+              "max": {
+                "value": "now/d"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "filters",
+      "displayName": "Filters",
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "date_range_filter",
+            "queries": [
+              {
+                "name": "q_kpi",
+                "query": {
+                  "datasetName": "ds_kpi",
+                  "parameters": [
+                    {
+                      "name": "date_range",
+                      "keyword": "date_range"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_trend",
+                "query": {
+                  "datasetName": "ds_trend",
+                  "parameters": [
+                    {
+                      "name": "date_range",
+                      "keyword": "date_range"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_product",
+                "query": {
+                  "datasetName": "ds_product",
+                  "parameters": [
+                    {
+                      "name": "date_range",
+                      "keyword": "date_range"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_query",
+                "query": {
+                  "datasetName": "ds_query",
+                  "parameters": [
+                    {
+                      "name": "date_range",
+                      "keyword": "date_range"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "q_jobs",
+                "query": {
+                  "datasetName": "ds_jobs",
+                  "parameters": [
+                    {
+                      "name": "date_range",
+                      "keyword": "date_range"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "parameterName": "date_range",
+                    "queryName": "q_kpi"
+                  },
+                  {
+                    "parameterName": "date_range",
+                    "queryName": "q_trend"
+                  },
+                  {
+                    "parameterName": "date_range",
+                    "queryName": "q_product"
+                  },
+                  {
+                    "parameterName": "date_range",
+                    "queryName": "q_query"
+                  },
+                  {
+                    "parameterName": "date_range",
+                    "queryName": "q_jobs"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Date range"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "cost_attribution",
+      "displayName": "Cost Attribution",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Cost Attribution & Auditability \u2014 Unity Catalog system tables (account/region-wide)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_total",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpi",
+                  "fields": [
+                    {
+                      "name": "total_cost",
+                      "expression": "`total_cost`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "total_cost",
+                  "displayName": "Total list cost",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total list cost"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 1,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_untagged",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpi",
+                  "fields": [
+                    {
+                      "name": "untagged_cost",
+                      "expression": "`untagged_cost`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "untagged_cost",
+                  "displayName": "Untagged cost",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Untagged (the FinOps gap)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 1,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_coverage",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpi",
+                  "fields": [
+                    {
+                      "name": "tag_coverage",
+                      "expression": "`tag_coverage`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "tag_coverage",
+                  "displayName": "Tag coverage",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Tag coverage"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 1,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_dbus",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpi",
+                  "fields": [
+                    {
+                      "name": "total_dbus",
+                      "expression": "`total_dbus`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "total_dbus",
+                  "displayName": "DBUs",
+                  "format": {
+                    "type": "number",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Total DBUs"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 1,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "trend_by_tagstate",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_trend",
+                  "fields": [
+                    {
+                      "name": "daily",
+                      "expression": "DATE_TRUNC(\"DAY\", `activity_date`)"
+                    },
+                    {
+                      "name": "sum(list_cost)",
+                      "expression": "SUM(`list_cost`)"
+                    },
+                    {
+                      "name": "tag_state",
+                      "expression": "`tag_state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Day"
+                },
+                "y": {
+                  "fieldName": "sum(list_cost)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "List cost (USD)"
+                },
+                "color": {
+                  "fieldName": "tag_state",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Tag state"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Daily cost \u2014 tagged vs untagged"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 8,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "tag_pie",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_trend",
+                  "fields": [
+                    {
+                      "name": "sum(list_cost)",
+                      "expression": "SUM(`list_cost`)"
+                    },
+                    {
+                      "name": "tag_state",
+                      "expression": "`tag_state`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "pie",
+              "encodings": {
+                "angle": {
+                  "fieldName": "sum(list_cost)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "List cost"
+                },
+                "color": {
+                  "fieldName": "tag_state",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Tag state"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Attributable vs unattributable"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 4,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "product_bar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_product",
+                  "fields": [
+                    {
+                      "name": "sum(list_cost)",
+                      "expression": "SUM(`list_cost`)"
+                    },
+                    {
+                      "name": "product",
+                      "expression": "`product`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(list_cost)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "List cost (USD)"
+                },
+                "y": {
+                  "fieldName": "product",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Product",
+                  "sort": {
+                    "by": "x-reversed"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Cost by product"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "sku_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_product",
+                  "fields": [
+                    {
+                      "name": "sku_name",
+                      "expression": "`sku_name`"
+                    },
+                    {
+                      "name": "product",
+                      "expression": "`product`"
+                    },
+                    {
+                      "name": "sum(list_cost)",
+                      "expression": "SUM(`list_cost`)"
+                    },
+                    {
+                      "name": "sum(dbus)",
+                      "expression": "SUM(`dbus`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "sku_name",
+                    "displayName": "SKU"
+                  },
+                  {
+                    "fieldName": "product",
+                    "displayName": "Product"
+                  },
+                  {
+                    "fieldName": "sum(dbus)",
+                    "displayName": "DBUs",
+                    "numberFormat": {
+                      "type": "number",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "sum(list_cost)",
+                    "displayName": "List cost",
+                    "numberFormat": {
+                      "type": "number-currency",
+                      "currencyCode": "USD",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Cost by SKU"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 10,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "section_audit",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### Ad-hoc SQL & reliability \u2014 who runs the expensive queries, and did any pipeline silently stop"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 16,
+            "width": 12,
+            "height": 1
+          }
+        },
+        {
+          "widget": {
+            "name": "queriers_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_query",
+                  "fields": [
+                    {
+                      "name": "executed_by",
+                      "expression": "`executed_by`"
+                    },
+                    {
+                      "name": "sum(query_count)",
+                      "expression": "SUM(`query_count`)"
+                    },
+                    {
+                      "name": "sum(total_minutes)",
+                      "expression": "SUM(`total_minutes`)"
+                    },
+                    {
+                      "name": "sum(gb_read)",
+                      "expression": "SUM(`gb_read`)"
+                    },
+                    {
+                      "name": "sum(served_from_cache)",
+                      "expression": "SUM(`served_from_cache`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "executed_by",
+                    "displayName": "Executed by"
+                  },
+                  {
+                    "fieldName": "sum(query_count)",
+                    "displayName": "Queries",
+                    "numberFormat": {
+                      "type": "number",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "sum(total_minutes)",
+                    "displayName": "Total minutes",
+                    "numberFormat": {
+                      "type": "number",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "sum(gb_read)",
+                    "displayName": "GB read",
+                    "numberFormat": {
+                      "type": "number",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "sum(served_from_cache)",
+                    "displayName": "From cache",
+                    "numberFormat": {
+                      "type": "number",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Heavy queriers"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 7,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "jobs_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_jobs",
+                  "fields": [
+                    {
+                      "name": "job_name",
+                      "expression": "`job_name`"
+                    },
+                    {
+                      "name": "sum(runs)",
+                      "expression": "SUM(`runs`)"
+                    },
+                    {
+                      "name": "sum(failed)",
+                      "expression": "SUM(`failed`)"
+                    },
+                    {
+                      "name": "avg(avg_seconds)",
+                      "expression": "AVG(`avg_seconds`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "job_name",
+                    "displayName": "Job / pipeline"
+                  },
+                  {
+                    "fieldName": "sum(runs)",
+                    "displayName": "Runs",
+                    "numberFormat": {
+                      "type": "number",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "sum(failed)",
+                    "displayName": "Failed",
+                    "numberFormat": {
+                      "type": "number",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "avg(avg_seconds)",
+                    "displayName": "Avg seconds",
+                    "numberFormat": {
+                      "type": "number",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Job reliability"
+              }
+            }
+          },
+          "position": {
+            "x": 7,
+            "y": 17,
+            "width": 5,
+            "height": 6
+          }
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "canvasBackgroundColor": {
+        "light": "#FCFCFC",
+        "dark": "#1F272D"
+      },
+      "widgetBackgroundColor": {
+        "light": "#FFFFFF",
+        "dark": "#11171C"
+      },
+      "widgetBorderColor": {
+        "light": "#FFFFFF",
+        "dark": "#11171C"
+      },
+      "fontColor": {
+        "light": "#11171C",
+        "dark": "#E8ECF0"
+      },
+      "selectionColor": {
+        "light": "#2272B4",
+        "dark": "#8ACAFF"
+      },
+      "visualizationColors": [
+        "#FF7054",
+        "#3C6997",
+        "#5ADBFF",
+        "#FFDD4A",
+        "#FE9000",
+        "#5EC962",
+        "#995495"
+      ],
+      "widgetHeaderAlignment": "LEFT"
+    }
+  }
+}

@@ -1,0 +1,118 @@
+version: 2
+
+# dbt sources: the SDP bronze tables. This is the handoff point -- SDP writes
+# them, dbt reads them. Neither tool needs to know about the other beyond the
+# table name.
+sources:
+  # The pipeline writes bronze into the same catalog the dbt task targets, so
+  # resolve it from dbt's own target rather than hardcoding a catalog name.
+  # The dbt_task's `catalog:` setting populates target.database.
+  - name: bronze
+    database: "{{ target.database }}"
+    schema: bronze
+    tables:
+      - name: bronze_agriculture_prices
+      - name: bronze_oil_prices
+
+  # Databricks Marketplace share -- installed as a Delta Sharing catalog.
+  # No ingestion pipeline, no credentials, no copy of the data.
+  - name: usda
+    # Catalog name is chosen when you install the Marketplace share; override
+    # with USDA_CATALOG if you named it differently.
+    database: "{{ env_var('USDA_CATALOG', 'john_snow_labs_usda_long_term_agricultural_projection') }}"
+    schema: usda_long_term_agricultural_projection
+    tables:
+      - name: us_wheat_long_term_projections_2021_to_2033
+      - name: us_corn_long_term_projections_2021_to_2033
+      - name: us_barley_long_term_projections_2021_to_2033
+      - name: us_soybean_and_products_long_term_projections_2020_to_2032
+
+models:
+  - name: silver_prices_unioned
+    description: >
+      Agriculture and oil desk price feeds unioned and enriched. Ported from
+      an existing Airflow-orchestrated dbt transformation layer.
+    # dbt TESTS -- note these are a different mechanism from SDP expectations:
+    #   - SDP expectations run DURING the write, before the row is committed,
+    #     and can drop rows or roll the whole update back.
+    #   - dbt tests run AFTER the model is built, as a separate `dbt test`
+    #     invocation. They tell you the table is wrong; they do not prevent it.
+    # Both are useful. Expectations gate ingestion, dbt tests assert business
+    # rules post-transform.
+    columns:
+      - name: trade_id
+        description: Unique trade identifier from the provider.
+        data_tests:
+          - not_null
+          - unique
+      - name: desk
+        description: Trading desk the feed belongs to.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['agriculture', 'oil']
+      - name: price
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: false
+      - name: currency
+        data_tests:
+          - accepted_values:
+              values: ['EUR', 'USD']
+      - name: notional
+        data_tests:
+          - not_null
+
+  - name: gold_desk_daily_summary
+    description: Per-desk, per-day aggregated position and price summary for BI + Genie.
+    columns:
+      - name: trade_date
+        data_tests:
+          - not_null
+      - name: desk
+        data_tests:
+          - not_null
+      - name: total_notional
+        data_tests:
+          - not_null
+
+  - name: silver_usda_fundamentals
+    description: >
+      USDA long-term agricultural projections, unpivoted from USDA's wide
+      published format into product x metric x marketing_year grain.
+      Source: Databricks Marketplace (John Snow Labs), free Delta Share.
+    columns:
+      - name: product_code
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['WHEAT', 'CORN', 'BARLEY', 'SOYBEAN']
+      - name: marketing_year
+        data_tests:
+          - not_null
+      - name: metric
+        data_tests:
+          - not_null
+      - name: metric_class
+        data_tests:
+          - accepted_values:
+              values: ['price', 'supply', 'balance', 'demand', 'other']
+
+  - name: gold_agri_price_vs_usda
+    description: >
+      First-party traded agriculture prices joined to USDA published fundamentals
+      for the same crop and marketing year. Demonstrates third-party
+      Marketplace data in the same UC lineage graph as first-party desk data.
+    columns:
+      - name: product_code
+        data_tests:
+          - not_null
+      - name: usda_farm_price
+        data_tests:
+          - not_null
+      - name: supply_condition
+        data_tests:
+          - accepted_values:
+              values: ['tight', 'balanced', 'ample']

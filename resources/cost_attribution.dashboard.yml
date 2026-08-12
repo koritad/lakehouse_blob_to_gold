@@ -1,0 +1,13 @@
+resources:
+  dashboards:
+    cost_attribution:
+      # AI/BI dashboard for cost attribution & auditability. Reads Unity Catalog
+      # system tables (system.billing / system.query / system.lakeflow), so there
+      # is nothing to ingest -- it populates from the account's own history.
+      display_name: ${var.project} — Cost Attribution & Auditability
+      file_path: ../src/dashboards/cost_attribution.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      # All dataset queries fully-qualify system.* tables, so these only backstop
+      # any unqualified name. Kept for portability across catalogs.
+      dataset_catalog: ${var.catalog}
+      dataset_schema: ${var.landing_schema}

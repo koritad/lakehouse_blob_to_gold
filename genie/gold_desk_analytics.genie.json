@@ -1,0 +1,131 @@
+{
+  "version": 2,
+  "config": {
+    "sample_questions": [
+      {
+        "id": "10000000000000000000000000000001",
+        "question": ["Which desk traded the most notional in the last 30 days?"]
+      },
+      {
+        "id": "10000000000000000000000000000002",
+        "question": ["Show daily average price and trade count for WHEAT over the last 30 days."]
+      },
+      {
+        "id": "10000000000000000000000000000003",
+        "question": ["What are the top 5 products by total volume traded this year, and on which hubs?"]
+      },
+      {
+        "id": "10000000000000000000000000000004",
+        "question": ["For each agriculture product, are we trading above or below the USDA farm-price projection?"]
+      },
+      {
+        "id": "10000000000000000000000000000005",
+        "question": ["Which crops are in a 'tight' supply condition according to USDA stocks-to-use?"]
+      },
+      {
+        "id": "10000000000000000000000000000006",
+        "question": ["How volatile were oil prices by product last month, measured by price standard deviation?"]
+      }
+    ]
+  },
+  "data_sources": {
+    "tables": [
+      {"identifier": "demo_lakehouse.gold.gold_agri_price_vs_usda"},
+      {"identifier": "demo_lakehouse.gold.gold_desk_daily_summary"}
+    ]
+  },
+  "instructions": {
+    "example_question_sqls": [
+      {
+        "id": "20000000000000000000000000000001",
+        "question": ["Which desk traded the most notional in the last 30 days?"],
+        "sql": [
+          "SELECT desk,\n",
+          "       ROUND(SUM(total_notional), 2) AS total_notional,\n",
+          "       SUM(trade_count)              AS trades,\n",
+          "       SUM(total_volume_lots)        AS volume_lots\n",
+          "FROM demo_lakehouse.gold.gold_desk_daily_summary\n",
+          "WHERE trade_date >= date_sub(current_date(), 30)\n",
+          "GROUP BY desk\n",
+          "ORDER BY total_notional DESC"
+        ]
+      },
+      {
+        "id": "20000000000000000000000000000002",
+        "question": ["Show daily average price and trade count for WHEAT over the last 30 days."],
+        "sql": [
+          "SELECT trade_date,\n",
+          "       ROUND(AVG(avg_price), 2) AS avg_price,\n",
+          "       SUM(trade_count)         AS trades,\n",
+          "       SUM(total_volume_lots)   AS volume_lots\n",
+          "FROM demo_lakehouse.gold.gold_desk_daily_summary\n",
+          "WHERE product_code = 'WHEAT'\n",
+          "  AND trade_date >= date_sub(current_date(), 30)\n",
+          "GROUP BY trade_date\n",
+          "ORDER BY trade_date"
+        ]
+      },
+      {
+        "id": "20000000000000000000000000000003",
+        "question": ["What are the top 5 products by total volume traded this year?"],
+        "sql": [
+          "SELECT product_code,\n",
+          "       desk,\n",
+          "       SUM(total_volume_lots) AS volume_lots,\n",
+          "       ROUND(SUM(total_notional), 2) AS total_notional\n",
+          "FROM demo_lakehouse.gold.gold_desk_daily_summary\n",
+          "WHERE YEAR(trade_date) = YEAR(current_date())\n",
+          "GROUP BY product_code, desk\n",
+          "ORDER BY volume_lots DESC\n",
+          "LIMIT 5"
+        ]
+      },
+      {
+        "id": "20000000000000000000000000000004",
+        "question": ["For each agriculture product, are we trading above or below the USDA farm-price projection?"],
+        "sql": [
+          "SELECT product_code,\n",
+          "       trade_year,\n",
+          "       avg_desk_price,\n",
+          "       usda_farm_price,\n",
+          "       desk_to_usda_price_index,\n",
+          "       supply_condition\n",
+          "FROM demo_lakehouse.gold.gold_agri_price_vs_usda\n",
+          "ORDER BY product_code, trade_year"
+        ]
+      },
+      {
+        "id": "20000000000000000000000000000005",
+        "question": ["Which crops are in a 'tight' supply condition according to USDA stocks-to-use?"],
+        "sql": [
+          "SELECT DISTINCT product_code,\n",
+          "       marketing_year,\n",
+          "       usda_stocks_to_use_pct,\n",
+          "       supply_condition\n",
+          "FROM demo_lakehouse.gold.gold_agri_price_vs_usda\n",
+          "WHERE supply_condition = 'tight'\n",
+          "ORDER BY product_code, marketing_year"
+        ]
+      }
+    ],
+    "text_instructions": [
+      {
+        "id": "30000000000000000000000000000001",
+        "content": [
+          "This agent serves the GOLD layer of the blob-to-gold commodity-trading lakehouse. There are two tables.\n",
+          "\n",
+          "gold_desk_daily_summary — per-desk, per-day price and position summary, pre-aggregated at the grain trade_date x desk x product_code x hub x currency. Use it for all trading/position/price/volume questions. desk is either 'agriculture' or 'oil'. currency is 'EUR' for agriculture and 'USD' for oil.\n",
+          "  - total_notional = summed price x volume_lots; use it for 'how much did we trade'. Use total_volume_lots for volume and trade_count for number of trades.\n",
+          "  - avg_price/min_price/max_price/price_stddev are already per-group aggregates. When rolling a product up across hubs or currencies, prefer a volume-weighted average; a plain AVG(avg_price) is an approximation — say so if you use it. price_stddev answers volatility questions.\n",
+          "  - For 'recent', 'last N days', 'this month', 'this year' filter on trade_date (e.g. trade_date >= date_sub(current_date(), 30)).\n",
+          "\n",
+          "gold_agri_price_vs_usda — AGRICULTURE desk prices joined to USDA published fundamentals (third-party Marketplace data), at annual grain (trade_year / marketing_year). Use it for any 'vs USDA', 'vs projection', 'fundamentals', or 'supply condition' question. It does NOT cover the oil desk and is NOT daily.\n",
+          "  - desk_to_usda_price_index is an INDEX, not a price difference. The desk feed is EUR/lot and USDA is USD/bushel; units are deliberately NOT reconciled. A value > 1 means the desk trades at a multiple of the USDA projected farm price. Never present this as an absolute currency gap.\n",
+          "  - supply_condition buckets the USDA stocks-to-use ratio: 'tight' (< 15%), 'balanced' (15-30%), 'ample' (> 30%). A tighter ratio historically implies upward price pressure.\n",
+          "\n",
+          "General: product_code values are agriculture (WHEAT, CORN, SOYBEAN, RAPESEED, BARLEY) and oil (BRENT, WTI, GASOIL, NAPHTHA, JETFUEL). Round monetary values to 2 decimals. If a question spans both daily desk activity and USDA fundamentals, answer from each table separately rather than joining across grains."
+        ]
+      }
+    ]
+  }
+}
